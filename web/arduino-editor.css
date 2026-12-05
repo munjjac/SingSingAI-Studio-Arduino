@@ -1,0 +1,20 @@
+/* Arduino IDE token palette. */
+html body.studio.workbench-v2 .code-panel{--code-ink:#434f54;--code-comment:#95a5a6cc;--code-type:#00979d;--code-function:#d35400;--code-constant:#005c5f;--code-control:#728e00}
+html[data-theme="dark"] body.studio.workbench-v2 .code-panel{--code-ink:#dae3e3;--code-comment:#7f8c8d;--code-type:#0ca1a6;--code-function:#f39c12;--code-constant:#7fcbcd;--code-control:#c586c0}
+html body.studio.workbench-v2 .syntax-layer{color:var(--code-ink)}
+html body.studio.workbench-v2 .code-editor{caret-color:var(--code-ink)}
+html body.studio.workbench-v2 .syntax-comment{color:var(--code-comment)}
+html body.studio.workbench-v2 .syntax-type{color:var(--code-type)}
+html body.studio.workbench-v2 .syntax-function{color:var(--code-function)}
+html body.studio.workbench-v2 .syntax-number,html body.studio.workbench-v2 .syntax-string,html body.studio.workbench-v2 .syntax-constant{color:var(--code-constant)}
+html body.studio.workbench-v2 .syntax-keyword,html body.studio.workbench-v2 .syntax-directive{color:var(--code-control)}
+html body.studio.workbench-v2 .editor-completion{position:fixed;top:0;left:0;z-index:600;display:flex;flex-direction:column;overflow:hidden;max-height:300px;border:1px solid var(--line);border-radius:6px;background:var(--surface);color:var(--ink);box-shadow:0 8px 24px #0002;font:12px/1.5 Consolas,"Cascadia Code","Malgun Gothic",monospace}
+html body.studio.workbench-v2 .editor-completion[hidden]{display:none}
+#editor-completion-list{min-height:28px;overflow-y:auto;overscroll-behavior:contain;flex:1;padding:4px}
+#editor-completion-list [role="option"]{display:flex;align-items:center;justify-content:space-between;gap:16px;min-height:28px;padding:4px 8px;cursor:pointer;border-radius:3px}
+#editor-completion-list [role="option"] span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#editor-completion-list [role="option"] small{color:var(--muted);white-space:nowrap;font-size:10px}
+#editor-completion-list [role="option"][aria-selected="true"]{background:var(--accent-soft);box-shadow:inset 2px 0 var(--brand-cyan)}
+.completion-detail{white-space:pre-wrap;overflow-wrap:anywhere;border-top:1px solid var(--line);padding:8px 12px;font-size:11px;flex-shrink:0;max-height:80px;overflow:auto}
+.completion-hint{padding:4px 12px 7px;font:10px/1.4 "Malgun Gothic",sans-serif;color:var(--muted);flex-shrink:0}
+.completion-caret-mirror{position:fixed;left:-100000px;top:0;visibility:hidden;white-space:pre;pointer-events:none;border:0;margin:0}
