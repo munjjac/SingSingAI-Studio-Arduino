@@ -1,5 +1,6 @@
 .gitignore
 LICENSE
+README.ko.md
 desktop.py
 hardware_studio/__init__.py
 hardware_studio/agent_recovery.py
@@ -58,6 +59,9 @@ hardware_studio/workspace.py
 packaging/github/README-public.md
 packaging/github/Start-Studio.ps1
 packaging/github/build_release.py
+packaging/github/images/connection-en.png
+packaging/github/images/models-en.png
+packaging/github/images/workbench-en.png
 packaging/github/online.iss
 packaging/github/licenses/Qwen2.5-Coder-LICENSE.txt
 packaging/github/licenses/llama.cpp-LICENSE.txt
