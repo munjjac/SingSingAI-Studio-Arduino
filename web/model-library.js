@@ -10,15 +10,16 @@ window.createModelLibrary = ({ $, state, api, esc, projectReadOnly, saveProject,
   function render() {
     if (!library) return;
     const hardware = library.hardware, gpu = hardware.selected_gpu;
-    $("model-library-gpu").textContent = gpu ? gpu.name : "지원 GPU 확인 필요";
-    $("model-library-memory").textContent = gpu ? `전용 메모리 ${memory(gpu.total_mib)} · 현재 여유 ${memory(gpu.free_mib)}` : hardware.message;
+    $("model-library-gpu").textContent = hardware.cpu_default ? "CPU · 로컬 AI" : gpu ? gpu.name : "지원 GPU 확인 필요";
+    $("model-library-memory").textContent = gpu && !hardware.cpu_default ? `전용 메모리 ${memory(gpu.total_mib)} · 현재 여유 ${memory(gpu.free_mib)}` : hardware.message;
     $("model-library-directory").textContent = library.directory;
     const current = library.models.find((m) => m.id === (selected() === "auto" ? hardware.auto_model : selected()));
     $("model-library-current").textContent = selected() === "auto" ? `자동 선택${current ? ` · ${current.name}` : " · 사용 가능한 모델을 다운로드하세요"}` : current?.name || selected();
     $("model-library-auto").disabled = selected() === "auto" || state.busy || actionPending || projectReadOnly() || !state.project;
     $("model-library-auto").textContent = selected() === "auto" ? "자동 선택 사용 중" : "메모리에 맞춰 자동 선택";
     const query = $("model-library-filter").value.trim().toLowerCase();
-    const models = library.models.filter((m) => `${m.name} ${m.repo}`.toLowerCase().includes(query));
+    const models = library.models.filter((m) => `${m.name} ${m.repo}`.toLowerCase().includes(query))
+      .sort((a, b) => Number(b.recommended) - Number(a.recommended) || Number(b.supported) - Number(a.supported));
     $("model-library-count").textContent = `모델 ${models.length}개 · 설치됨 ${library.models.filter((m) => m.download.installed).length}개`;
     const downloading = library.models.some((m) => activeStates.has(m.download.state));
     const focused = document.activeElement?.closest("[data-model-action]");
@@ -38,7 +39,7 @@ window.createModelLibrary = ({ $, state, api, esc, projectReadOnly, saveProject,
         <p class="model-library-spec">${size(model.bytes)} 다운로드 <span>·</span> ${esc(model.memory_label)} <span>·</span> GGUF</p>
         <p class="model-library-description">${esc(model.description)}</p>
         <div class="model-library-validation">${esc(model.validation)}</div>
-        ${!model.supported ? `<p class="model-library-warning">${esc(model.reason)} 다운로드 후 이 PC에서 적용할 수는 없습니다.</p>` : !library.hardware.runtime_available ? '<p class="model-library-warning">CUDA 실행 환경을 준비한 뒤 적용할 수 있습니다.</p>' : ""}
+        ${!model.supported ? `<p class="model-library-warning"><span>${esc(model.reason)}</span> <span>다운로드 후 이 PC에서 적용할 수는 없습니다.</span></p>` : !library.hardware.runtime_available ? '<p class="model-library-warning">CUDA 실행 환경을 준비한 뒤 적용할 수 있습니다.</p>' : ""}
         <div class="model-library-download"><span class="model-download-state" role="status">${statusText}</span><a href="${esc(model.source_url)}" data-model-source="${model.id}" target="_blank" rel="noopener noreferrer">Hugging Face 원본</a></div>
         ${active || d.resumable ? `<progress max="100" value="${percent}" aria-label="${esc(model.name)} ${d.state === "verifying" ? "파일 검증" : "다운로드"} 진행률"></progress><p class="model-library-transfer">${size(d.downloaded_bytes)} / ${size(d.total_bytes)}${d.speed_bps > 0 && d.state === "downloading" ? ` · ${(d.speed_bps / 1024 ** 2).toFixed(1)} MiB/s` : ""}</p>` : ""}
         ${d.error ? `<p class="model-library-error" role="alert">${esc(d.error)}</p>` : ""}
@@ -110,7 +111,7 @@ window.createModelLibrary = ({ $, state, api, esc, projectReadOnly, saveProject,
     finally { actionPending = false; render(); pollLater(); }
   }
 
-  $("open-model-library").addEventListener("click", async () => {
+  async function open() {
     clearTimeout(timer);
     library = null;
     $("model-library-list").innerHTML = '<p class="model-library-empty">모델 목록을 확인하고 있습니다…</p>';
@@ -121,7 +122,8 @@ window.createModelLibrary = ({ $, state, api, esc, projectReadOnly, saveProject,
     try { await refreshStatus(); await load(); }
     catch (error) { $("model-library-connection").textContent = error.message; }
     pollLater();
-  });
+  }
+  $("open-model-library").addEventListener("click", open);
   $("close-model-library").addEventListener("click", () => $("model-library-dialog").close());
   $("model-library-dialog").addEventListener("close", () => clearTimeout(timer));
   $("model-library-filter").addEventListener("input", render);
@@ -138,5 +140,5 @@ window.createModelLibrary = ({ $, state, api, esc, projectReadOnly, saveProject,
     const button = event.target.closest("[data-model-action]");
     if (button && !button.disabled) action(button.dataset.modelId, button.dataset.modelAction);
   });
-  return { render };
+  return { render, open };
 };

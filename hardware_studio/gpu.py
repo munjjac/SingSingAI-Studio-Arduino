@@ -8,10 +8,14 @@ from __future__ import annotations
 import csv
 import io
 import math
+import os
 import re
 import subprocess
 
-MODEL_MIN_VRAM_MIB = {"qwen7b": 7680, "qwen1_5b": 3584}
+from .model_catalog import MODELS
+
+# Drivers can report slightly less memory than the nominal board capacity.
+MODEL_MIN_VRAM_MIB = {key: model["vram_class_gib"] * 1024 - 512 for key, model in MODELS.items()}
 UUID_PATTERN = re.compile(r"GPU-[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\Z")
 QUERY = "index,uuid,name,memory.total,memory.used,memory.free,utilization.gpu,temperature.gpu,power.draw"
 DETECTION_MESSAGES = {
@@ -40,6 +44,8 @@ def _detection(status, devices=None, detail=None):
 
 def detect_gpus():
     """One local query, with driver/tool failures distinct from no devices reported."""
+    if os.environ.get("CUDA_VISIBLE_DEVICES") == "-1":
+        return _detection("no_devices")
     try:
         result = subprocess.run(["nvidia-smi", "--query-gpu=" + QUERY, "--format=csv,noheader,nounits"],
                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
@@ -108,25 +114,24 @@ def gpu_capability(model_id=None, detection=None):
             message = "GPU의 총 VRAM을 확인하지 못해 모델 실행을 허용하지 않았습니다. 드라이버 상태를 확인하세요."
         else:
             reason = "insufficient_vram"
-            if identifier == "qwen7b":
-                message = "7B 모델은 이 앱의 8GB급 기준(보고 총 VRAM 7,680MiB 이상)이 필요합니다. 4GB급 GPU에서는 1.5B 모델을 선택하세요."
-            else:
-                message = "1.5B 모델도 이 앱의 4GB급 기준(보고 총 VRAM 3,584MiB 이상)이 필요합니다. 현재 확인한 GPU에서는 로컬 모델 생성을 지원하지 않습니다."
+            model = MODELS[identifier]
+            message = f"{model['size_label']} 모델의 GPU 실행 기준은 전용 메모리 {model['vram_class_gib']}GB급 이상입니다."
         support[identifier] = {"supported": bool(eligible), "min_vram_mib": minimum,
                                "device_uuid": eligible[0]["uuid"] if eligible else None,
                                "reason": reason, "message": message}
-    recommended = next((identifier for identifier in MODEL_MIN_VRAM_MIB if support[identifier]["supported"]), None)
+    recommended = max((key for key in support if support[key]["supported"]), key=MODEL_MIN_VRAM_MIB.get, default=None)
     requested = support.get(model_id) if model_id is not None else support.get(recommended)
     if requested and requested["supported"]:
         status, reason = "supported", "supported_by_vram_policy"
         selected = next(device for device in ranked if device["uuid"] == requested["device_uuid"])
-        message = ("8GB급 NVIDIA GPU를 확인해 7B 모델을 권장합니다." if recommended == "qwen7b" else
-                   "4GB급 NVIDIA GPU를 확인해 1.5B 모델을 권장합니다. 1.5B는 코드 품질을 별도로 확인해야 하는 실험용 모델입니다.")
+        message = f"이 PC에는 {MODELS[recommended]['size_label']} 모델을 권장합니다."
     elif detection_status != "ok":
         status, reason = ("unsupported" if detection_status == "no_devices" else "unavailable"), detection_status
         message = detection.get("message") or DETECTION_MESSAGES.get(detection_status, DETECTION_MESSAGES["detection_error"])
     elif requested:
         status, reason, message = "unsupported", requested["reason"], requested["message"]
+        if recommended and reason == "insufficient_vram":
+            message += f" 이 PC에는 {MODELS[recommended]['size_label']} 모델을 권장합니다."
         if reason == "vram_unavailable":
             status = "unavailable"
     else:

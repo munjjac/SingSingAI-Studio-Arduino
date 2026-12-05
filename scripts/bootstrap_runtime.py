@@ -21,6 +21,13 @@ from hardware_studio.model_catalog import MODELS as CATALOG
 RUNTIME = ROOT / ".runtime"
 TAG = "b12774"
 ASSETS = [f"llama-{TAG}-bin-win-cuda-12.4-x64.zip", "cudart-llama-bin-win-cuda-12.4-x64.zip"]
+CPU_ASSET = f"llama-{TAG}-bin-win-cpu-x64.zip"
+# SHA-256 values published with these exact b12774 release assets.
+PINNED_ASSETS = {
+    CPU_ASSET: (25288075, "44b70b20f3374eec3d16a002beceefef33cc3565678caeb3eea5f6cacba61836"),
+    ASSETS[0]: (357985904, "7c2f8e99f7ffe244e5cba92e6c2b65f1d04fbabe8d4eb304d3fa200778ccf8f3"),
+    ASSETS[1]: (391443627, "8c79a9b226de4b3cacfd1f83d24f962d0773be79f1e7b75c6af4ded7e32ae1d6"),
+}
 MODELS = {key: (model["repo"], model["filename"]) for key, model in CATALOG.items()}
 NETWORK_SLOTS = threading.BoundedSemaphore(128)
 
@@ -217,8 +224,8 @@ def download(url, dest, expected_size, expected_sha256, workers=24, chunk_bytes=
     return complete
 
 
-def extract_asset(path):
-    target = guarded(RUNTIME / "llama")
+def extract_asset(path, directory="llama"):
+    target = guarded(RUNTIME / directory)
     target.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(guarded(path)) as archive:
         seen = set()
@@ -246,17 +253,68 @@ def extract_asset(path):
     print(f"extracted: {path.name}", flush=True)
 
 
+def prepare_desktop(workers, chunk_bytes, *, retry_gpu=False):
+    """Install a CPU baseline first. CUDA is an optional acceleration package."""
+    from hardware_studio.gpu import gpu_capability
+
+    stamp = guarded(RUNTIME / "local-ai-ready.json")
+    try:
+        previous = json.loads(stamp.read_text("utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+
+    def installed(directory, names):
+        return all(guarded(RUNTIME / directory / name).is_file() for name in names)
+
+    def install_asset(name, directory):
+        size, sha = PINNED_ASSETS[name]
+        url = f"https://github.com/ggml-org/llama.cpp/releases/download/{TAG}/{name}"
+        archive = guarded(RUNTIME / "downloads" / name)
+        download(url, archive, size, sha, workers, chunk_bytes, url)
+        extract_asset(archive, directory)
+
+    files = ("llama-server.exe", "llama-server-impl.dll", "llama-common.dll", "llama.dll",
+             "ggml.dll", "ggml-base.dll", "ggml-cpu-x64.dll", "libomp.dll")
+    cpu_ready = previous.get("tag") == TAG and installed("llama-cpu", files)
+    if not cpu_ready:
+        print("Preparing the local CPU inference engine.", flush=True)
+        install_asset(CPU_ASSET, "llama-cpu")
+        if not installed("llama-cpu", files):
+            raise RuntimeError("The CPU package is incomplete.")
+        previous = {"tag": TAG}
+        atomic_json(stamp, previous)
+    elif not retry_gpu:
+        # Opening a ready editor must not wait for an optional online download.
+        return
+    if gpu_capability("qwen1_5b")["status"] != "supported":
+        return
+    if previous.get("cuda") and installed("llama", (*files, "ggml-cuda.dll", "cudart64_12.dll", "cublas64_12.dll", "cublasLt64_12.dll")):
+        return
+    print("Preparing optional NVIDIA acceleration. CPU mode is ready.", flush=True)
+    try:
+        for name in ASSETS:
+            install_asset(name, "llama")
+        atomic_json(stamp, {**previous, "cuda": True})
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as exc:
+        print(f"GPU download incomplete. Using CPU mode. {exc}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workers", type=int, default=128)
     parser.add_argument("--chunk-mib", type=int, default=8)
     parser.add_argument("--models", choices=("all", "small"), default="all")
+    parser.add_argument("--desktop", action="store_true", help="Prepare the automatic Windows starter installation")
+    parser.add_argument("--retry-gpu", action="store_true", help="Check optional CUDA components during installation or repair")
     args = parser.parse_args()
     if not 1 <= args.workers <= 128 or not 1 <= args.chunk_mib <= 64:
         parser.error("workers must be 1..128 and chunk-mib must be 1..64")
     global NETWORK_SLOTS
     NETWORK_SLOTS = threading.BoundedSemaphore(args.workers)
     RUNTIME.mkdir(parents=True, exist_ok=True)
+    if args.desktop:
+        prepare_desktop(args.workers, args.chunk_mib * 1048576, retry_gpu=args.retry_gpu)
+        return
     release_url = f"https://api.github.com/repos/ggml-org/llama.cpp/releases/tags/{TAG}"
     assets = {asset["name"]: asset for asset in remote_json(release_url)["assets"]}
     manifest_path = RUNTIME / "setup-manifest.json"

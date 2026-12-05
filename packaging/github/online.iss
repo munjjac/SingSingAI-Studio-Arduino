@@ -21,6 +21,9 @@ UninstallDisplayIcon={app}\web\brand\app-icon.ico
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+[Messages]
+WizardReady=Ready to install SingSingAI Studio
+ReadyLabel1=Setup will prepare Studio and its runtime components over the internet. After setup, choose a local model in Studio to download it from Hugging Face.
 [Files]
 #include FileList
 [Icons]
@@ -28,3 +31,26 @@ Name: "{autoprograms}\SingSingAI Studio (Arduino)"; Filename: "{sys}\WindowsPowe
 [UninstallDelete]
 Type: files; Name: "{app}\.runtime\online-runtime.id"
 Type: filesandordirs; Name: "{app}\.runtime\python"
+
+[Code]
+procedure PreparationOutput(const S: String; const Error, FirstLine: Boolean);
+begin
+  Log('Studio preparation: ' + S);
+  if (Pos('Preparing', S) = 1) or (Pos('progress:', S) = 1) then
+    WizardForm.StatusLabel.Caption := S;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  ExitCode: Integer;
+begin
+  if CurStep <> ssPostInstall then Exit;
+  WizardForm.StatusLabel.Caption := 'Preparing Python and local AI. The first download may take several minutes.';
+  if not ExecAndLogOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -ExecutionPolicy Bypass -File "' + ExpandConstant('{app}\Start-Studio.ps1') + '" -PrepareOnly',
+    ExpandConstant('{app}'), SW_HIDE, ewWaitUntilTerminated, ExitCode, @PreparationOutput) or (ExitCode <> 0) then
+  begin
+    Log('Local AI preparation incomplete (' + IntToStr(ExitCode) + '). Start Studio to retry.');
+    SuppressibleMsgBox('Studio files are installed. First-time setup could not finish. Check your internet connection and open Studio from the Start menu to retry.', mbInformation, MB_OK, IDOK);
+  end;
+end;

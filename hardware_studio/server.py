@@ -28,7 +28,7 @@ from .espidf import EspIdfBuildManager
 from .idf_codegen import DEFAULT_CODE, initial_idf_code, validate_comment_language, inspect_comment_language, add_api_explanations
 from .libraries import LibraryManager
 from .model import ModelManager, MODELS, gpu_snapshot, gpu_capability, detect_gpus, build_messages
-from .model_catalog import model_directory, model_installed
+from .model_catalog import model_directory, model_installed, cpu_runtime, cuda_runtime_available
 from .model_downloads import ModelDownloads, DownloadError
 from .codecheck import inspect_code, inspect_request_constraints, compiler_feedback
 from .workspace import Workspace, WorkspaceError, entrypoint, project_framework, is_c_project, is_editable_project
@@ -357,35 +357,45 @@ def generation_environment():
     capability = gpu_capability(detection=detection)
     selected_gpu = capability.get("selected_gpu") or {}
     gpu = gpu_snapshot(selected_gpu.get("uuid"), detection=detection)
-    runtime_available = (ROOT / ".runtime" / "llama" / "llama-server.exe").is_file()
+    cuda_available = cuda_runtime_available(ROOT)
+    cpu_available = cpu_runtime(ROOT).is_file()
+    runtime_available = cuda_available or cpu_available
+    cpu_default = cpu_available and not (cuda_available and capability["model_support"]["qwen1_5b"]["supported"])
+    if cpu_default:
+        capability = {**capability, "status": "supported", "reason": "cpu_runtime", "recommended_model": "qwen1_5b",
+                      "message": "이 PC에서는 소형 모델을 CPU로 실행합니다."}
     choices = []
     for model_id, model in MODELS.items():
         support = capability["model_support"][model_id]
         downloaded = model_installed(ROOT, model_id)
-        available = bool(support["supported"] and downloaded and runtime_available)
+        cpu_supported = cpu_available and model_id == "qwen1_5b"
+        supported = support["supported"] or cpu_supported
+        has_runtime = (support["supported"] and cuda_available) or cpu_supported
+        available = bool(has_runtime and downloaded)
         reason = ""
-        if not support["supported"]:
+        if not supported:
             reason = support.get("message") or capability["message"]
         elif not downloaded:
-            reason = "모델 파일이 없거나 완전하지 않습니다. 설정 → 모델 다운로드·관리에서 다운로드하세요."
-        elif not runtime_available:
-            reason = "로컬 모델 실행기가 없습니다. setup.ps1로 실행 환경을 준비하세요."
-        choices.append({"id": model_id, "name": model["name"], "downloaded": downloaded,
-                        "supported": bool(support["supported"]), "available": available,
+            reason = "모델 보관함에서 사용할 모델을 다운로드하세요."
+        elif not has_runtime:
+            reason = "로컬 AI 실행기가 준비되지 않았습니다. Studio를 다시 열어 설치를 재시도하세요."
+        choices.append({"id": model_id, "name": model["name"], "size_label": model["size_label"], "downloaded": downloaded,
+                        "supported": bool(supported), "available": available,
                         "min_vram_mib": support["min_vram_mib"], "reason": reason,
                         "recommended": capability.get("recommended_model") == model_id})
     eligible = [item for item in choices if item["available"]]
-    auto_choice = next((item for item in eligible if item["recommended"]), next(iter(eligible), None))
+    auto_choice = max(eligible, key=lambda item: item["min_vram_mib"], default=None)
     if auto_choice:
         automatic_message = f"자동 선택: {auto_choice['name']}"
         if not auto_choice["recommended"]:
-            automatic_message += " · 권장 모델이 준비되지 않아 설치된 경량 모델을 사용합니다."
+            automatic_message += " · 설치된 모델 중 이 PC에서 사용할 수 있는 가장 큰 모델입니다."
     elif capability["status"] != "supported":
         automatic_message = capability["message"]
     else:
         automatic_message = next((item["reason"] for item in choices if item["supported"]),
                                  "실행 가능한 로컬 모델이 없습니다.")
-    hardware = {**capability, "runtime_available": runtime_available,
+    hardware = {**capability, "runtime_available": runtime_available, "cpu_default": cpu_default,
+                "policy": {**capability.get("policy", {}), "cpu_fallback": cpu_available},
                 "generation_available": bool(eligible), "auto_model": auto_choice["id"] if auto_choice else None,
                 "automatic_message": automatic_message}
     return {"gpu": gpu, "hardware": hardware, "models": choices}

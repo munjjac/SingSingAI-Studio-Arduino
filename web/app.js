@@ -1401,7 +1401,12 @@
     const commandPrompt = (options.prompt ?? $("prompt").value).trim();
     if (!options.organization_id && await runConversationCommand(commandPrompt)) return;
     if (projectReadOnly()) return toast(archiveReason());
-    if (!generationAvailability().available) { renderHardwareSupport(); return toast(generationAvailability().message); }
+    const availability = generationAvailability();
+    if (!availability.available) {
+      renderHardwareSupport();
+      if (availability.needsDownload) return modelLibrary.open();
+      return toast(availability.message);
+    }
     const uploadChoice = { mode: $("upload-mode").value, port: state.portExplicit ? $("port-select").value || null : null };
     if (uploadChoice.mode === "auto" && !uploadChoice.port) { renderUploadMode(); $("port-select").focus(); return toast("자동 업로드하려면 연결된 보드의 포트를 직접 선택하세요."); }
     if (uploadChoice.mode === "auto" && unnamedSketch() && !await saveCurrentSketch()) return;
@@ -1724,11 +1729,11 @@
     if (state.hardwareCheck !== "verified") return { available: false, message: state.hardwareError || "GPU 상태를 확인하지 못했습니다. 재확인해 주세요." };
     const hardware = state.status.hardware;
     if (hardware.status !== "supported") return { available: false, message: hardware.message || "지원되는 NVIDIA CUDA GPU를 확인하지 못했습니다." };
-    if (!hardware.runtime_available) return { available: false, message: "로컬 CUDA 실행기가 준비되지 않았습니다. 초기 설치를 완료한 뒤 재확인해 주세요." };
+    if (!hardware.runtime_available) return { available: false, message: "로컬 AI 실행기가 준비되지 않았습니다. Studio를 다시 열어 설치를 재시도하세요." };
     const selection = $("model-select").value || state.project?.model || "auto";
     const model = state.status.models.find((item) => item.id === (selection === "auto" ? hardware.auto_model : selection));
-    if (!model) return { available: false, message: selection === "auto" ? hardware.automatic_message || "이 GPU에서 사용할 수 있는 설치된 모델이 없습니다." : "선택한 모델의 상태를 확인하지 못했습니다." };
-    if (model.available !== true || hardware.generation_available !== true) return { available: false, model, message: model.reason || hardware.automatic_message || "선택한 모델을 사용할 수 없습니다." };
+    if (!model) return { available: false, needsDownload: selection === "auto" && state.status.models.some((m) => m.supported && !m.downloaded), message: selection === "auto" ? hardware.automatic_message || "모델 보관함에서 사용할 모델을 다운로드하세요." : "선택한 모델의 상태를 확인하지 못했습니다." };
+    if (model.available !== true || hardware.generation_available !== true) return { available: false, model, needsDownload: model.supported && !model.downloaded, message: model.reason || hardware.automatic_message || "선택한 모델을 사용할 수 없습니다." };
     return { available: true, model, message: selection === "auto" ? hardware.automatic_message || `${model.name}을 자동으로 사용합니다.` : `${model.name} · 수동 선택` };
   }
   function renderHardwareSupport() {
@@ -1738,11 +1743,12 @@
     const pending = state.hardwareCheck === "pending";
     const availability = generationAvailability();
     const gpu = verified ? hardware?.selected_gpu : null;
-    const gpuText = gpu ? `${gpu.name} · VRAM ${(Number(gpu.total_mib) / 1024).toFixed(1)} GiB` : pending ? "GPU 확인 중…" : verified ? "지원 GPU 확인 필요" : "GPU 상태 확인 실패";
+    const cpu = verified && (hardware?.cpu_default || state.status?.model?.backend === "CPU");
+    const gpuText = cpu ? "CPU · 로컬 AI" : gpu ? `${gpu.name} · VRAM ${(Number(gpu.total_mib) / 1024).toFixed(1)} GiB` : pending ? "GPU 확인 중…" : verified ? "지원 GPU 확인 필요" : "GPU 상태 확인 실패";
     $("gpu-support-summary").textContent = gpuText;
     $("gpu-support-summary").title = gpuText;
     const recommended = verified && state.status.models.find((model) => model.id === hardware.recommended_model);
-    $("gpu-recommendation").textContent = recommended ? `권장 ${recommended.id === "qwen7b" ? "7B" : "1.5B"}` : "";
+    $("gpu-recommendation").textContent = recommended ? `권장 ${recommended.size_label || recommended.name}` : "";
     $("gpu-support-row").dataset.status = pending ? "pending" : availability.available ? "ready" : "blocked";
     $("gpu-recheck").disabled = pending || state.busy;
     $("gpu-dialog-recheck").disabled = pending || state.busy;
@@ -1756,7 +1762,7 @@
     $("model-availability").hidden = blocked;
     $("gpu-support-banner").hidden = !blocked;
     $("gpu-support-reason").textContent = availability.message;
-    $("gpu-name").textContent = gpu?.name || (pending ? "GPU 확인 중" : "GPU 상태 확인 필요");
+    $("gpu-name").textContent = cpu ? "CPU · 로컬 AI" : gpu?.name || (pending ? "GPU 확인 중" : "GPU 상태 확인 필요");
     $("gpu-memory").textContent = finite(gpu?.used_mib) && finite(gpu?.total_mib) ? `VRAM ${(gpu.used_mib / 1024).toFixed(2)} / ${(gpu.total_mib / 1024).toFixed(2)} GiB` : "";
     const loaded = state.status?.model;
     aiConnection?.render();

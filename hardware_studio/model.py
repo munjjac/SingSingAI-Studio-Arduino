@@ -12,7 +12,7 @@ import urllib.error
 import urllib.request
 
 from .gpu import detect_gpus, gpu_capability, gpu_snapshot, UUID_PATTERN
-from .model_catalog import MODELS, model_path, model_installed
+from .model_catalog import MODELS, model_path, model_installed, cpu_runtime, cuda_runtime_available
 NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 
@@ -119,20 +119,33 @@ class ModelManager:
     def ensure(self, model_id):
         if not isinstance(model_id, str) or model_id not in MODELS:
             raise ValueError("지원하지 않는 모델입니다.")
-        if (model_id == self.loaded_model and self.execution_info.get("gpu_offload_verified") and
-                self.selected_gpu_uuid and self.ready()):
+        running = ((self.execution_info.get("gpu_offload_verified") and self.selected_gpu_uuid)
+                   or self.execution_info.get("backend") == "CPU")
+        if model_id == self.loaded_model and running and self.ready():
             self.last_error = None
             return 0.0
         capability = gpu_capability(model_id)
-        if capability["status"] != "supported":
+        cpu_available = model_id == "qwen1_5b" and cpu_runtime(self.root).is_file()
+        use_gpu = capability["status"] == "supported" and cuda_runtime_available(self.root)
+        if capability["status"] != "supported" and not cpu_available:
             raise self._error(capability["reason"], capability["message"], detection_status=capability["detection_status"])
-        device = capability.get("selected_gpu") or {}
-        if not UUID_PATTERN.fullmatch(device.get("uuid", "")):
+        device = capability.get("selected_gpu") if use_gpu else None
+        if use_gpu and not UUID_PATTERN.fullmatch((device or {}).get("uuid", "")):
             raise self._error("device_selection_failed", "실행할 NVIDIA GPU를 확정하지 못했습니다. GPU 상태를 다시 확인하세요.")
+        if not use_gpu and not cpu_available:
+            raise self._error("runtime_missing", "로컬 AI 실행기가 준비되지 않았습니다. Studio를 다시 열어 설치를 재시도하세요.")
+        try:
+            return self._start_local(model_id, device)
+        except ModelStartupError as exc:
+            if not (use_gpu and cpu_available and exc.code in {
+                "runtime_start_failed", "out_of_memory", "model_start_failed", "cuda_offload_unverified", "model_load_timeout"
+            }):
+                raise
+            return self._start_local(model_id, None)
+
+    def _start_local(self, model_id, device):
         weights_path = model_path(self.root, model_id)
-        exe = self.root / ".runtime" / "llama" / "llama-server.exe"
-        if not exe.is_file():
-            raise self._error("runtime_missing", "로컬 CUDA 실행 파일이 준비되지 않았습니다. scripts/bootstrap_runtime.py로 설치를 완료하세요.")
+        exe = self.root / ".runtime" / "llama" / "llama-server.exe" if device else cpu_runtime(self.root)
         if not model_installed(self.root, model_id):
             raise self._error("model_missing", "모델 파일이 없거나 크기가 올바르지 않습니다. 설정 → 모델 다운로드·관리에서 준비하세요.")
         # Failed policy/install checks must not stop an already running valid model.
@@ -150,21 +163,22 @@ class ModelManager:
         key_file = logs / f"llama-key-{self.port}.txt"
         key_file.write_text(self.api_key, encoding="utf-8")
         args = [str(exe), "-m", str(weights_path), "--host", "127.0.0.1", "--port", str(self.port),
-                "-ngl", "99", "-c", "4096", "-np", "1", "-b", "512", "-ub", "128",
+                "-ngl", "99" if device else "0", "-c", "4096", "-np", "1", "-b", "512", "-ub", "128",
                 "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0", "--no-webui", "-lv", "4",
                 "--cors-origins", "localhost", "--no-cors-credentials", "--api-key-file", str(key_file)]
         start = time.perf_counter()
-        self.selected_gpu_uuid = device["uuid"]
         environment = dict(os.environ)
-        environment["CUDA_VISIBLE_DEVICES"] = self.selected_gpu_uuid
+        if device:
+            self.selected_gpu_uuid = device["uuid"]
+            environment["CUDA_VISIBLE_DEVICES"] = self.selected_gpu_uuid
+            self.execution_info.update(gpu_uuid=device["uuid"], gpu_index=device["index"], gpu_name=device["name"])
         self.last_error = None
-        self.execution_info.update(gpu_uuid=device["uuid"], gpu_index=device["index"], gpu_name=device["name"])
         try:
             self.process = subprocess.Popen(args, cwd=str(exe.parent), stdout=self.log_file, stderr=subprocess.STDOUT,
                                             creationflags=NO_WINDOW, env=environment)
         except OSError as exc:
             self.close()
-            raise self._error("runtime_start_failed", "로컬 CUDA 실행 파일을 시작하지 못했습니다. 설치 상태와 모델 로그를 확인하세요.") from exc
+            raise self._error("runtime_start_failed", "로컬 AI 실행기를 시작하지 못했습니다. 설치 상태와 모델 로그를 확인하세요.") from exc
         self.loaded_model = model_id
 
         def startup_log():
@@ -180,10 +194,17 @@ class ModelManager:
             if exit_code is not None:
                 current_log = startup_log()
                 self.close()
+                if not device:
+                    raise self._error("model_start_failed", f"CPU 모델을 시작하지 못했습니다({exit_code}). 시스템 메모리와 모델 로그를 확인하세요.")
                 if _out_of_memory(current_log):
                     raise self._error("out_of_memory", "모델 적재에 필요한 메모리를 확보하지 못했습니다. 다른 GPU 앱을 닫거나 1.5B 모델을 선택한 뒤 다시 시도하세요.", gpu_uuid=device["uuid"])
                 raise self._error("model_start_failed", f"CUDA 모델 서버 시작에 실패했습니다({exit_code}). 드라이버와 프로젝트 데이터의 logs 폴더를 확인하세요.", gpu_uuid=device["uuid"])
             if self.ready():
+                if not device:
+                    self.execution_info = {"backend": "CPU", "requested_gpu_layers": 0, "gpu_offload_verified": False,
+                                           "log_file": str(logs / f"llama-{model_id}.log")}
+                    self.load_seconds = time.perf_counter() - start
+                    return self.load_seconds
                 current_log = startup_log()
                 match = re.search(r"offloaded\s+(\d+)/(\d+)\s+layers to GPU", current_log)
                 cuda = bool(re.search(r"CUDA\d+\s+model buffer size", current_log))
@@ -200,7 +221,7 @@ class ModelManager:
                 return self.load_seconds
             time.sleep(0.35)
         self.close()
-        raise self._error("model_load_timeout", "GPU 모델 적재 제한시간을 초과했습니다. 드라이버와 모델 로그를 확인하세요.", gpu_uuid=device["uuid"])
+        raise self._error("model_load_timeout", "로컬 모델 준비 시간이 초과됐습니다. 모델 로그를 확인하세요.", gpu_uuid=(device or {}).get("uuid"))
 
     def token_count(self, text):
         return len(self._json("/tokenize", {"content": text, "add_special": True})["tokens"])
@@ -223,8 +244,9 @@ class ModelManager:
         timings = {}
         finish_reason = None
         saw_done = False
-        sampler = GPUSampler(self.selected_gpu_uuid)
-        sampler.start()
+        sampler = None if self.execution_info.get("backend") == "CPU" else GPUSampler(self.selected_gpu_uuid)
+        if sampler:
+            sampler.start()
         start = time.perf_counter()
         response_end = start
         try:
@@ -260,7 +282,7 @@ class ModelManager:
             raise
         finally:
             response_end = time.perf_counter()
-            samples = sampler.stop()
+            samples = sampler.stop() if sampler else []
         elapsed = response_end - start
         if not saw_done or finish_reason not in ("stop", "length"):
             raise RuntimeError("모델의 정상 종료 응답을 받지 못했습니다. 기존 코드는 보존됩니다.")
@@ -274,7 +296,7 @@ class ModelManager:
             "tokens_per_second_source": "server_decode" if timings.get("predicted_per_second") else "client_completion_tokens_over_post_ttft_seconds",
             "end_to_end_tokens_per_second": completion_tokens / max(elapsed, 0.001),
             "gpu_peak_total_mib": max((s["used_mib"] for s in samples if s.get("used_mib") is not None), default=None),
-            "gpu": samples[-1] if samples else gpu_snapshot(self.selected_gpu_uuid), "sampling_interval_seconds": 0.5,
+            "gpu": samples[-1] if samples else gpu_snapshot(self.selected_gpu_uuid) if sampler else {}, "sampling_interval_seconds": 0.5,
             "finish_reason": finish_reason, "server_timings": timings, "context_tokens": 4096,
             "max_output_tokens": max_tokens, "cache_prompt": False,
             "execution": dict(self.execution_info),

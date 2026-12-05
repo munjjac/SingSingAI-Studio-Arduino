@@ -59,6 +59,9 @@ packaging/github/README-public.md
 packaging/github/Start-Studio.ps1
 packaging/github/build_release.py
 packaging/github/online.iss
+packaging/github/licenses/Qwen2.5-Coder-LICENSE.txt
+packaging/github/licenses/llama.cpp-LICENSE.txt
+packaging/github/licenses/llama.cpp-jsonhpp-LICENSE.txt
 packaging/github/public-files.txt
 requirements-desktop.txt
 requirements.txt

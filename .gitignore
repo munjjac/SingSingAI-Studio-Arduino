@@ -19,4 +19,6 @@ connection.json
 llama-key-*.txt
 *.pem
 *.pfx
+*.gguf
+*.gguf.*.part
 
